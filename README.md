@@ -1,4 +1,4 @@
-# Twiggy Genie (v0.3)
+# Twiggy Genie
 
 AI-powered food-ordering platform and remote MCP server built on Node.js 18+ with the official `@modelcontextprotocol/sdk`.
 
