@@ -1,0 +1,1 @@
+{"name":"twiggy-genie","version":"0.3.0","private":true,"engines":{"node":">=18"},"scripts":{"start":"node server.js","connect":"node connect.js","test":"node test.js","eval":"node eval.js"},"dependencies":{"@modelcontextprotocol/sdk":"^1.32.3","zod":"^3.25.76"}}

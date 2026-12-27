@@ -1,0 +1,24 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local database / runtime state
+db.json
+db.json.tmp
+*.db
+*.sqlite
+
+# Dependencies
+node_modules/
+
+# Logs & temporary reports
+*.log
+npm-debug.log*
+eval-report*.json
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
