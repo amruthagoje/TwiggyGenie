@@ -23,9 +23,8 @@ const brain = require('./public/genie-brain.js');
 const handleMcp = require('./mcp.js');
 const providers = require('./providers.js');
 
-const load = f => require(`./data/${f}.json`);
-const R = load('restaurants');
-const D = load('dishes');
+const R = require('./data/restaurants.json');
+const D = require('./data/dishes.json');
 const rm = new Map(R.map(r => [r.id, r]));
 const dm = new Map(D.map(d => [d.id, d]));
 
@@ -43,7 +42,15 @@ const catalog = {
   dishMap: new Map(cleanD.map(d => [d.id, d])),
 };
 
-const DB = process.env.DB_FILE || 'db.json';
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DB = process.env.DB_FILE
+  ? path.resolve(process.env.DB_FILE)
+  : (IS_SERVERLESS ? path.join('/tmp', 'db.json') : path.join(__dirname, 'db.json'));
+
+if (IS_SERVERLESS && !process.env.DB_FILE) {
+  console.warn('[twiggy-genie] Serverless environment detected without DB_FILE; using ephemeral storage at ' + DB);
+}
+
 const rawDb = fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB, 'utf8')) : {};
 const db = {
   users: rawDb.users || {},
@@ -54,6 +61,8 @@ const db = {
 };
 
 const save = () => {
+  const dir = path.dirname(DB);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(DB + '.tmp', JSON.stringify(db));
   fs.renameSync(DB + '.tmp', DB);
 };
@@ -556,22 +565,61 @@ function resolveSession(req, parsedUrl, allowQuery = false) {
 }
 
 /* ---------- JSON Body Reader ---------- */
+const MAX_BODY_BYTES = 2e5;
+function parseJsonString(raw) {
+  if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) {
+    throw Object.assign(new Error('Payload too large'), { status: 413 });
+  }
+  if (!raw.trim()) return {};
+  try { return JSON.parse(raw); }
+  catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }); }
+}
+
 function readJson(req) {
+  // Support runtimes (e.g. Vercel Node.js Functions) that pre-parse req.body
+  if (req.body !== undefined && req.body !== null) {
+    try {
+      if (Buffer.isBuffer(req.body)) return Promise.resolve(parseJsonString(req.body.toString('utf8')));
+      if (typeof req.body === 'string') return Promise.resolve(parseJsonString(req.body));
+      if (typeof req.body === 'object') {
+        const serialized = JSON.stringify(req.body);
+        if (Buffer.byteLength(serialized, 'utf8') > MAX_BODY_BYTES) {
+          return Promise.reject(Object.assign(new Error('Payload too large'), { status: 413 }));
+        }
+        return Promise.resolve(req.body);
+      }
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+  if (req.readableEnded) return Promise.resolve({});
   return new Promise((resolve, reject) => {
-    let body = '';
+    const chunks = [];
+    let totalBytes = 0;
+    let settled = false;
     req.on('data', d => {
-      body += d;
-      if (body.length > 2e5) {
+      if (settled) return;
+      const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+      totalBytes += buf.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        settled = true;
         req.destroy();
         reject(Object.assign(new Error('Payload too large'), { status: 413 }));
+        return;
       }
+      chunks.push(buf);
     });
     req.on('end', () => {
-      if (!body.trim()) return resolve({});
-      try { resolve(JSON.parse(body)); }
-      catch { reject(Object.assign(new Error('Invalid JSON'), { status: 400 })); }
+      if (settled) return;
+      settled = true;
+      try { resolve(parseJsonString(Buffer.concat(chunks).toString('utf8'))); }
+      catch (err) { reject(err); }
     });
-    req.on('error', reject);
+    req.on('error', err => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 
@@ -1199,8 +1247,8 @@ function applyCors(req, res) {
   return { ok: false, headers: {} };
 }
 
-/* ---------- HTTP Server ---------- */
-const server = http.createServer(async (req, res) => {
+/* ---------- HTTP Request Handler (Vercel Serverless & Local Node) ---------- */
+async function handler(req, res) {
   const cors = applyCors(req, res);
   const send = (code, body, headers = {}) => {
     res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', ...cors.headers, ...headers });
@@ -1261,14 +1309,14 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET') {
       if (pathname === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        return res.end(fs.readFileSync(path.join(__dirname, 'public/index.html')));
+        return res.end(fs.readFileSync(path.join(__dirname, 'public', 'index.html')));
       }
       if (STATICS[pathname]) {
         res.writeHead(200, { 'content-type': STATICS[pathname] });
-        return res.end(fs.readFileSync(path.join(__dirname, 'public', pathname)));
+        return res.end(fs.readFileSync(path.join(__dirname, 'public', pathname.slice(1))));
       }
       if (/^\/images\/[a-z0-9-]+\.(png|jpg|webp)$/.test(pathname)) {
-        const f = path.join(__dirname, 'public', pathname);
+        const f = path.join(__dirname, 'public', pathname.slice(1));
         if (fs.existsSync(f)) {
           const ext = pathname.endsWith('.png') ? 'png' : pathname.endsWith('.webp') ? 'webp' : 'jpeg';
           res.writeHead(200, { 'content-type': 'image/' + ext, 'cache-control': 'public, max-age=86400' });
@@ -1305,10 +1353,12 @@ const server = http.createServer(async (req, res) => {
           try { res.write(': ping\n\n'); } catch { /* ignore */ }
         }, 3000);
 
-        req.on('close', () => {
+        const cleanup = () => {
           clearInterval(timer);
           removeOrderSubscriber(session.uid, res);
-        });
+        };
+        req.on('close', cleanup);
+        res.on('close', cleanup);
         return;
       }
 
@@ -1586,15 +1636,34 @@ const server = http.createServer(async (req, res) => {
     if (!session) return send(401, { error: 'Invalid bearer token' }, { 'www-authenticate': 'Bearer' });
     return await handleMcp(req, res, body, tools, (name, args) => call(session.uid, name, args));
   } catch (err) {
+    if (res.headersSent) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
     if (err.safe) return send(400, { error: err.message });
     if (err.status) return send(err.status, { error: err.message });
+    console.error('[server]', req.method, pathname, err.message);
     return send(500, { error: 'Server error' });
   }
+}
+
+/* ---------- Lazy Local HTTP Server (never instantiated in serverless) ---------- */
+let localServer = null;
+function getServer() {
+  if (!localServer) localServer = http.createServer(handler);
+  return localServer;
+}
+
+handler.db = db;
+handler.getServer = getServer;
+Object.defineProperty(handler, 'server', {
+  enumerable: false,
+  get: getServer,
 });
 
 if (require.main === module) {
   const port = process.env.PORT || 3000;
-  server.listen(port, () => console.log('http://localhost:' + port));
+  getServer().listen(port, () => console.log('http://localhost:' + port));
 }
 
-module.exports = { server, db };
+module.exports = handler;
