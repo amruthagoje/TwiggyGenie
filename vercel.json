@@ -1,24 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "version": 2,
-  "functions": {
-    "api/index.js": {
-      "includeFiles": "data/**",
-      "maxDuration": 60
-    }
-  },
-  "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/index?__path=/api/$1"
-    },
-    {
-      "source": "/mcp",
-      "destination": "/api/index?__path=/mcp"
-    },
-    {
-      "source": "/health",
-      "destination": "/api/index?__path=/health"
-    }
-  ]
+  "version": 2
 }
