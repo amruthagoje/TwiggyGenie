@@ -22,6 +22,7 @@ if (fs.existsSync(envPath)) {
 const brain = require('./public/genie-brain.js');
 const handleMcp = require('./mcp.js');
 const providers = require('./providers.js');
+const createStore = require('./store.js');
 
 const R = require('./data/restaurants.json');
 const D = require('./data/dishes.json');
@@ -42,30 +43,9 @@ const catalog = {
   dishMap: new Map(cleanD.map(d => [d.id, d])),
 };
 
-const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
-const DB = process.env.DB_FILE
-  ? path.resolve(process.env.DB_FILE)
-  : (IS_SERVERLESS ? path.join('/tmp', 'db.json') : path.join(__dirname, 'db.json'));
-
-if (IS_SERVERLESS && !process.env.DB_FILE) {
-  console.warn('[twiggy-genie] Serverless environment detected without DB_FILE; using ephemeral storage at ' + DB);
-}
-
-const rawDb = fs.existsSync(DB) ? JSON.parse(fs.readFileSync(DB, 'utf8')) : {};
-const db = {
-  users: rawDb.users || {},
-  accounts: rawDb.accounts || {},
-  sessions: rawDb.sessions || {},
-  confirms: rawDb.confirms || {},
-  orders: rawDb.orders || {},
-};
-
-const save = () => {
-  const dir = path.dirname(DB);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(DB + '.tmp', JSON.stringify(db));
-  fs.renameSync(DB + '.tmp', DB);
-};
+const store = createStore();
+const db = store.db;
+const save = () => store.saveFile();
 
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 const id = p => p + crypto.randomBytes(12).toString('hex');
@@ -201,11 +181,13 @@ const status = o => {
     : 'PLACED';
 };
 
-const own = (u, uid, i) => {
-  const o = db.orders[i || u.last];
+async function own(u, uid, i) {
+  const targetId = i || u.last;
+  if (!targetId) fail('Order not found');
+  const o = await store.getOrder(targetId);
   if (!o || o.uid !== uid) fail('Order not found');
   return o;
-};
+}
 
 const view = o => ({
   order_id: o.id,
@@ -229,18 +211,14 @@ function history(o) {
   return o.cancelled ? [...out, { status: 'CANCELLED', at: o.cancelled_at || o.at }] : out;
 }
 
-function listUserOrders(uid) {
-  return Object.values(db.orders)
-    .filter(o => o.uid === uid)
-    .sort((a, b) => b.at - a.at)
-    .map(view);
+async function listUserOrders(uid) {
+  const rows = await store.listUserOrders(uid);
+  return rows.map(view);
 }
 
 /* ---------- Preference Memory from Real Previous Orders ---------- */
-function getPreferenceMemory(uid) {
-  const orders = Object.values(db.orders)
-    .filter(o => o.uid === uid && !o.cancelled)
-    .sort((a, b) => b.at - a.at);
+async function getPreferenceMemory(uid) {
+  const orders = (await store.listUserOrders(uid)).filter(o => !o.cancelled);
   if (!orders.length) {
     return { has_history: false, total_orders: 0, usual: null, favorite_restaurant: null, favorite_dish: null, recent_order: null };
   }
@@ -420,7 +398,7 @@ const T = {
     'Add a dish; set=true replaces the quantity, 0 removes',
     { dish_id: S, quantity: N, set: B },
     ['dish_id'],
-    (u, a) => {
+    async (u, a, uid) => {
       const d = dm.get(a.dish_id) || fail('Unknown dish');
       const q = a.quantity ?? 1;
       if (!Number.isInteger(q) || q < 0 || q > 50) fail('Quantity must be 0 to 50');
@@ -435,6 +413,7 @@ const T = {
         if (n > 50) fail('Maximum 50 per dish');
         u.cart[d.id] = n;
       }
+      await store.updateUser(uid, u);
       return cart(u);
     },
     cartOutputSchema,
@@ -450,18 +429,18 @@ const T = {
     'Validate the cart and issue a confirmation_id valid 5 minutes. Show it to the user and wait for a yes.',
     { max_total: N },
     [],
-    (u, a, uid) => {
+    async (u, a, uid) => {
       const c = validate(u, a.max_total);
       const cid = id('cf_');
       const profileHash = sha(JSON.stringify({ city: u.city, diet: u.diet, allergens: [...(u.allergens || [])].sort() }));
-      db.confirms[cid] = {
+      await store.createConfirm(cid, {
         uid,
         hash: sha(JSON.stringify(c)),
         profile_hash: profileHash,
         max: a.max_total,
         exp: Date.now() + 3e5,
         high: c.total > 2000,
-      };
+      });
       return { confirmation_id: cid, needs_high_value_confirmation: c.total > 2000, ...c };
     },
     {
@@ -478,8 +457,8 @@ const T = {
     'Place the order, only after the user explicitly confirms',
     { confirmation_id: S, confirm_high_value: B },
     ['confirmation_id'],
-    (u, a, uid) => {
-      const f = db.confirms[a.confirmation_id];
+    async (u, a, uid) => {
+      const f = await store.getConfirm(a.confirmation_id);
       if (!f || f.uid !== uid) fail('Invalid confirmation_id');
       if (f.used) fail('Confirmation already used');
       if (Date.now() > f.exp) fail('Confirmation expired');
@@ -492,11 +471,13 @@ const T = {
       if (f.high && a.confirm_high_value !== true) {
         fail('Orders above ₹2,000 need confirm_high_value=true from the user');
       }
-      f.used = true;
+      const claimed = await store.claimConfirmAtomic(a.confirmation_id, uid);
+      if (!claimed) fail('Confirmation already used');
       const o = { id: id('or_'), uid, at: Date.now(), ...c };
-      db.orders[o.id] = o;
+      await store.createOrder(o);
       u.last = o.id;
       u.cart = {};
+      await store.updateUser(uid, u);
       const ov = view(o);
       notifyOrderSubscribers(uid, ov);
       return ov;
@@ -507,18 +488,19 @@ const T = {
     'Track an order (latest if omitted)',
     { order_id: S },
     [],
-    (u, a, uid) => view(own(u, uid, a.order_id)),
+    async (u, a, uid) => view(await own(u, uid, a.order_id)),
     orderOutputSchema,
   ],
   cancel_order: [
     'Cancel an order before preparation starts',
     { order_id: S },
     [],
-    (u, a, uid) => {
-      const o = own(u, uid, a.order_id);
+    async (u, a, uid) => {
+      const o = await own(u, uid, a.order_id);
       if (!['PLACED', 'ACCEPTED'].includes(status(o))) fail('Too late to cancel');
       o.cancelled = true;
       o.cancelled_at = Date.now();
+      await store.cancelOrder(o);
       const ov = view(o);
       notifyOrderSubscribers(uid, ov);
       return ov;
@@ -534,7 +516,7 @@ const tools = Object.entries(T).map(([name, [description, p, required, , outputS
   outputSchema,
 }));
 
-function call(uid, name, a = {}) {
+async function call(uid, name, a = {}, preloadedUser = null) {
   const t = T[name] || fail('Unknown tool');
   for (const [k, v] of Object.entries(a)) {
     if (!t[1][k] || typeof v !== t[1][k].type) fail('Invalid argument: ' + k);
@@ -542,8 +524,8 @@ function call(uid, name, a = {}) {
   for (const k of t[2]) {
     if (a[k] === undefined) fail('Missing argument: ' + k);
   }
-  const r = t[3](db.users[uid], a, uid);
-  save();
+  const u = preloadedUser || await store.getUser(uid) || fail('User not found');
+  const r = await t[3](u, a, uid);
   return r;
 }
 
@@ -555,13 +537,10 @@ function extractBearerToken(req, parsedUrl, allowQuery = false) {
   return '';
 }
 
-function resolveSession(req, parsedUrl, allowQuery = false) {
+async function resolveSession(req, parsedUrl, allowQuery = false) {
   const token = extractBearerToken(req, parsedUrl, allowQuery);
   if (!token) return null;
-  const h = sha(token);
-  const uid = db.sessions[h] || (db.users[h] ? h : null);
-  if (!uid || !db.users[uid]) return null;
-  return { uid, user: db.users[uid], tokenHash: h };
+  return store.resolveSession(sha(token));
 }
 
 /* ---------- JSON Body Reader ---------- */
@@ -682,7 +661,7 @@ async function runToolTraced(res, uid, name, args, label) {
     });
   }
   try {
-    const result = call(uid, name, args);
+    const result = await call(uid, name, args);
     const ms = Date.now() - start;
     const resultSummary = summarizeToolResult(name, result);
     if (!res.writableEnded) {
@@ -879,7 +858,7 @@ async function handleChatStream(req, res, session, body) {
 
   // 2. Preference memory ("your usual?")
   if (intent.action === 'usual') {
-    const mem = getPreferenceMemory(uid);
+    const mem = await getPreferenceMemory(uid);
     if (!mem.has_history || !mem.usual) {
       return sendDone(`You don't have previous orders yet. Once you place an order, I'll remember your favourites here! What sounds good today in ${user.city}?`, {
         chips: ['Spicy under ₹300, no peanuts', 'Light Jain lunch', 'Dessert under ₹150'],
@@ -1227,7 +1206,7 @@ function applyCors(req, res) {
   const origin = req.headers.origin;
   if (!origin) return { ok: true, headers: {} };
   try {
-    if (new URL(origin).host === req.headers.host) return { ok: true, headers: {} };
+    if (new URL(origin).host.toLowerCase() === String(req.headers.host || '').toLowerCase()) return { ok: true, headers: {} };
   } catch {
     return { ok: false, headers: {} };
   }
@@ -1297,6 +1276,7 @@ async function handler(req, res) {
       return send(200, {
         status: 'ok',
         version: '0.3.0',
+        storage: store.mode,
         uptime_seconds: Math.floor((Date.now() - SERVER_STARTED_AT) / 1000),
         restaurants: R.length,
         dishes: D.length,
@@ -1327,7 +1307,7 @@ async function handler(req, res) {
 
       /* ---------- GET: Live Order-Tracking SSE Stream ---------- */
       if (pathname === '/api/orders/stream') {
-        const session = resolveSession(req, parsedUrl, true);
+        const session = await resolveSession(req, parsedUrl, true);
         if (!session) return send(401, { error: 'Unauthorized' }, { 'www-authenticate': 'Bearer' });
         res.writeHead(200, {
           'content-type': 'text/event-stream; charset=utf-8',
@@ -1337,20 +1317,26 @@ async function handler(req, res) {
         });
         addOrderSubscriber(session.uid, res);
         const lastStatuses = new Map();
-        const initial = listUserOrders(session.uid);
+        const initial = await listUserOrders(session.uid);
         for (const o of initial) lastStatuses.set(o.order_id, o.status);
         sseWrite(res, 'snapshot', { orders: initial });
 
-        const timer = setInterval(() => {
-          const cur = listUserOrders(session.uid);
-          for (const o of cur) {
-            const prev = lastStatuses.get(o.order_id);
-            if (prev !== o.status) {
-              lastStatuses.set(o.order_id, o.status);
-              sseWrite(res, 'status_update', o);
+        let polling = false;
+        const timer = setInterval(async () => {
+          if (polling || res.writableEnded) return;
+          polling = true;
+          try {
+            const cur = await listUserOrders(session.uid);
+            for (const o of cur) {
+              const prev = lastStatuses.get(o.order_id);
+              if (prev !== o.status) {
+                lastStatuses.set(o.order_id, o.status);
+                sseWrite(res, 'status_update', o);
+              }
             }
-          }
-          try { res.write(': ping\n\n'); } catch { /* ignore */ }
+            if (!res.writableEnded) res.write(': ping\n\n');
+          } catch { /* ignore transient poll errors */ }
+          finally { polling = false; }
         }, 3000);
 
         const cleanup = () => {
@@ -1364,26 +1350,26 @@ async function handler(req, res) {
 
       /* ---------- GET: AI Providers Status (never exposes API keys) ---------- */
       if (pathname === '/api/providers') {
-        const session = resolveSession(req, parsedUrl);
+        const session = await resolveSession(req, parsedUrl);
         if (!session) return send(401, { error: 'Unauthorized' });
         return send(200, { providers: providers.getProviders() });
       }
 
       /* ---------- GET: Profile, Preference Memory & Commerce REST API ---------- */
       if (pathname === '/api/me') {
-        const session = resolveSession(req, parsedUrl);
+        const session = await resolveSession(req, parsedUrl);
         if (!session) return send(401, { error: 'Unauthorized' });
         return send(200, { profile: pubProfile(session.user) });
       }
 
       if (pathname === '/api/preferences/memory') {
-        const session = resolveSession(req, parsedUrl);
+        const session = await resolveSession(req, parsedUrl);
         if (!session) return send(401, { error: 'Unauthorized' });
-        return send(200, getPreferenceMemory(session.uid));
+        return send(200, await getPreferenceMemory(session.uid));
       }
 
       if (pathname === '/api/restaurants') {
-        const session = resolveSession(req, parsedUrl);
+        const session = await resolveSession(req, parsedUrl);
         const u = session?.user || {
           city: parsedUrl.searchParams.get('city') || 'Bengaluru',
           diet: parsedUrl.searchParams.get('diet') || 'nonveg',
@@ -1427,7 +1413,7 @@ async function handler(req, res) {
 
       const menuMatch = pathname.match(/^\/api\/restaurants\/(R\d{3})\/menu$/i);
       if (menuMatch) {
-        const session = resolveSession(req, parsedUrl);
+        const session = await resolveSession(req, parsedUrl);
         const r = rm.get(menuMatch[1].toUpperCase());
         if (!r) return send(404, { error: 'Restaurant not found' });
         const includeAll = parsedUrl.searchParams.get('include_all') === 'true';
@@ -1443,22 +1429,22 @@ async function handler(req, res) {
       }
 
       if (pathname === '/api/cart') {
-        const session = resolveSession(req, parsedUrl);
+        const session = await resolveSession(req, parsedUrl);
         if (!session) return send(401, { error: 'Unauthorized' });
         return send(200, cart(session.user));
       }
 
       if (pathname === '/api/orders') {
-        const session = resolveSession(req, parsedUrl);
+        const session = await resolveSession(req, parsedUrl);
         if (!session) return send(401, { error: 'Unauthorized' });
-        return send(200, { orders: listUserOrders(session.uid) });
+        return send(200, { orders: await listUserOrders(session.uid) });
       }
 
       const orderMatch = pathname.match(/^\/api\/orders\/(or_[a-f0-9]+)$/i);
       if (orderMatch) {
-        const session = resolveSession(req, parsedUrl);
+        const session = await resolveSession(req, parsedUrl);
         if (!session) return send(401, { error: 'Unauthorized' });
-        return send(200, view(own(session.user, session.uid, orderMatch[1])));
+        return send(200, view(await own(session.user, session.uid, orderMatch[1])));
       }
 
       return send(404, { error: 'Not found' });
@@ -1485,7 +1471,7 @@ async function handler(req, res) {
       if (!name) return send(400, { error: 'Name is required' });
       if (!email || !email.includes('@')) return send(400, { error: 'Valid email is required' });
       if (password.length < 6) return send(400, { error: 'Password must be at least 6 characters' });
-      if (db.accounts[email]) return send(409, { error: 'An account with this email already exists' });
+      if (await store.getAccountByEmail(email)) return send(409, { error: 'An account with this email already exists' });
       if (!['veg', 'jain', 'eggetarian', 'nonveg'].includes(diet)) return send(400, { error: 'Invalid diet' });
       if (!allergens.every(a => KNOWN.includes(a))) return send(400, { error: 'Unknown allergen provided' });
       if (!CITIES.includes(city)) return send(400, { error: 'Unsupported city' });
@@ -1493,43 +1479,40 @@ async function handler(req, res) {
 
       const uid = id('usr_');
       const { salt, hash } = hashPassword(password);
-      db.accounts[email] = { uid, email, name, salt, hash };
-      db.users[uid] = {
+      const account = { uid, email, name, salt, hash };
+      const user = {
         uid, name, email, address, city, diet, allergens, budget, cart: {}, last: null,
         onboarding_complete: Boolean(body.onboarding_complete),
         lat: typeof body.lat === 'number' ? body.lat : null,
         lng: typeof body.lng === 'number' ? body.lng : null,
       };
       const token = id('tk_');
-      db.sessions[sha(token)] = uid;
-      save();
-      return send(201, { token, profile: pubProfile(db.users[uid]) });
+      await store.createAccountWithUser({ uid, user, account, tokenHash: sha(token) });
+      return send(201, { token, profile: pubProfile(user) });
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/login') {
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
-      const account = db.accounts[email];
+      const account = await store.getAccountByEmail(email);
       if (!account || !verifyPassword(password, account)) {
         return send(401, { error: 'Invalid email or password' });
       }
+      const user = await store.getUser(account.uid);
+      if (!user) return send(401, { error: 'Invalid email or password' });
       const token = id('tk_');
-      db.sessions[sha(token)] = account.uid;
-      save();
-      return send(200, { token, profile: pubProfile(db.users[account.uid]) });
+      await store.createSession(sha(token), account.uid);
+      return send(200, { token, profile: pubProfile(user) });
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/logout') {
-      const session = resolveSession(req, parsedUrl);
-      if (session) {
-        delete db.sessions[session.tokenHash];
-        save();
-      }
+      const session = await resolveSession(req, parsedUrl);
+      if (session) await store.deleteSession(session.tokenHash);
       return send(200, { ok: true });
     }
 
     if (req.method === 'PUT' && pathname === '/api/me') {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' });
       const u = session.user;
       if (body.name !== undefined) u.name = String(body.name).trim() || u.name;
@@ -1556,7 +1539,7 @@ async function handler(req, res) {
       if (body.onboarding_complete !== undefined) {
         u.onboarding_complete = Boolean(body.onboarding_complete);
       }
-      save();
+      await store.updateUser(session.uid, u);
       return send(200, { profile: pubProfile(u) });
     }
 
@@ -1570,71 +1553,72 @@ async function handler(req, res) {
         return send(400, { error: 'Expected diet, allergens[], city, budget' });
       }
       const token = id('tk_');
-      db.users[sha(token)] = {
+      const tokenHash = sha(token);
+      await store.createEvalUser(tokenHash, {
+        uid: tokenHash,
         diet, allergens: allergens.map(norm), city, budget,
         address: typeof body.address === 'string' ? body.address : '',
         cart: {},
-      };
-      save();
+      });
       return send(200, { token });
     }
 
     /* ---------- Streaming Chat SSE Endpoint ---------- */
     if (req.method === 'POST' && pathname === '/api/chat/stream') {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' }, { 'www-authenticate': 'Bearer' });
       return handleChatStream(req, res, session, body);
     }
 
     /* ---------- Commerce REST Cart & Order Routes ---------- */
     if (req.method === 'POST' && pathname === '/api/cart/items') {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' });
-      return send(200, call(session.uid, 'add_to_cart', { dish_id: body.dish_id, quantity: body.quantity ?? 1, set: Boolean(body.set) }));
+      return send(200, await call(session.uid, 'add_to_cart', { dish_id: body.dish_id, quantity: body.quantity ?? 1, set: Boolean(body.set) }, session.user));
     }
     const cartPatch = pathname.match(/^\/api\/cart\/items\/(D\d{4})$/i);
     if (cartPatch && req.method === 'PATCH') {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' });
-      return send(200, call(session.uid, 'add_to_cart', { dish_id: cartPatch[1].toUpperCase(), quantity: Number(body.quantity ?? 1), set: true }));
+      return send(200, await call(session.uid, 'add_to_cart', { dish_id: cartPatch[1].toUpperCase(), quantity: Number(body.quantity ?? 1), set: true }, session.user));
     }
     if (cartPatch && req.method === 'DELETE') {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' });
-      return send(200, call(session.uid, 'add_to_cart', { dish_id: cartPatch[1].toUpperCase(), quantity: 0, set: true }));
+      return send(200, await call(session.uid, 'add_to_cart', { dish_id: cartPatch[1].toUpperCase(), quantity: 0, set: true }, session.user));
     }
     if (req.method === 'DELETE' && pathname === '/api/cart') {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' });
       session.user.cart = {};
-      save();
+      await store.updateUser(session.uid, session.user);
       return send(200, cart(session.user));
     }
     if (req.method === 'POST' && pathname === '/api/orders/preview') {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' });
-      return send(200, call(session.uid, 'preview_order', body.max_total != null ? { max_total: Number(body.max_total) } : {}));
+      return send(200, await call(session.uid, 'preview_order', body.max_total != null ? { max_total: Number(body.max_total) } : {}, session.user));
     }
     if (req.method === 'POST' && pathname === '/api/orders') {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' });
-      return send(201, call(session.uid, 'place_order', {
+      return send(201, await call(session.uid, 'place_order', {
         confirmation_id: body.confirmation_id,
         confirm_high_value: Boolean(body.confirm_high_value),
-      }));
+      }, session.user));
     }
     const cancelMatch = pathname.match(/^\/api\/orders\/(or_[a-f0-9]+)\/cancel$/i);
     if (req.method === 'POST' && cancelMatch) {
-      const session = resolveSession(req, parsedUrl);
+      const session = await resolveSession(req, parsedUrl);
       if (!session) return send(401, { error: 'Unauthorized' });
-      return send(200, call(session.uid, 'cancel_order', { order_id: cancelMatch[1] }));
+      return send(200, await call(session.uid, 'cancel_order', { order_id: cancelMatch[1] }, session.user));
     }
 
     /* ---------- Remote MCP Endpoint (Streamable HTTP JSON-RPC 2.0) ---------- */
     if (pathname !== '/mcp') return send(404, { error: 'Not found' });
-    const session = resolveSession(req, parsedUrl);
+    const session = await resolveSession(req, parsedUrl);
     if (!session) return send(401, { error: 'Invalid bearer token' }, { 'www-authenticate': 'Bearer' });
-    return await handleMcp(req, res, body, tools, (name, args) => call(session.uid, name, args));
+    return await handleMcp(req, res, body, tools, (name, args) => call(session.uid, name, args, session.user));
   } catch (err) {
     if (res.headersSent) {
       if (!res.writableEnded) res.end();

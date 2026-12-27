@@ -629,18 +629,17 @@
       body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Sign-up failed');
+    if (!res.ok) throw new Error(data.error || `Sign-up failed (HTTP ${res.status})`);
     state.token = data.token;
     state.profile = data.profile;
     state.cart = { restaurant: null, items: [], subtotal: 0, delivery_fee: 0, tax: 0, total: 0, eta_minutes: null };
+    state.cartLoaded = true;
     state.orderIds = [];
     state.orders = {};
     state.memory = null;
     persistState();
     connectOrderStream();
-    await refreshCart();
-    await refreshOrders();
-    await loadPreferenceMemory();
+    loadProviders();
   }
 
   async function handleLogin(email, password) {
@@ -650,7 +649,7 @@
       body: JSON.stringify({ email, password }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Login failed');
+    if (!res.ok) throw new Error(data.error || `Login failed (HTTP ${res.status})`);
     state.token = data.token;
     state.profile = data.profile;
     persistState();
@@ -658,6 +657,7 @@
     await refreshCart();
     await refreshOrders();
     await loadPreferenceMemory();
+    loadProviders();
   }
 
   async function handleLogout() {
@@ -687,7 +687,7 @@
       body: JSON.stringify(patch),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not update profile');
+    if (!res.ok) throw new Error(data.error || `Could not update profile (HTTP ${res.status})`);
     state.profile = data.profile;
     persistState();
     await refreshCart();
@@ -707,6 +707,9 @@
       body: JSON.stringify({ jsonrpc: '2.0', id: ++state.rpcId, method, params }),
     });
     if (res.status === 401 && !_retried) {
+      if (state.profile?.is_authenticated) {
+        throw new Error('Session expired or not found on this server instance. Please sign in again.');
+      }
       state.token = null;
       await issueToken(state.profile);
       return mcpRpc(method, params, true);

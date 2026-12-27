@@ -35,7 +35,7 @@ module.exports = async function handleMcp(req, res, body, tools, run) {
       annotations: { readOnlyHint: READ_ONLY.includes(t.name), destructiveHint: ['place_order', 'cancel_order'].includes(t.name) },
     }, async args => {
       try {
-        const r = run(t.name, args);
+        const r = await run(t.name, args);
         return { content: [{ type: 'text', text: JSON.stringify(r) }], structuredContent: r };
       } catch (e) {
         if (!e.safe) console.error(t.name, e.message);

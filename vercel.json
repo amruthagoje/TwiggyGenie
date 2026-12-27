@@ -10,15 +10,15 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index"
+      "destination": "/api/index?__path=/api/$1"
     },
     {
       "source": "/mcp",
-      "destination": "/api/index"
+      "destination": "/api/index?__path=/mcp"
     },
     {
       "source": "/health",
-      "destination": "/api/index"
+      "destination": "/api/index?__path=/health"
     }
   ]
 }
