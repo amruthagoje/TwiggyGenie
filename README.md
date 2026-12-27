@@ -1,221 +1,410 @@
-# Twiggy Genie
+# Twiggy Genie: Order Food from Any AI Assistant, Over MCP
 
-AI-powered food-ordering platform and remote MCP server built on Node.js 18+ with the official `@modelcontextprotocol/sdk`.
+**Your cravings. Your rules. One AI food genie.**
 
-Users can describe cravings in natural language (**English or Hinglish**), switch between **Genie AI** (built-in dataset NLU), **ChatGPT** (OpenAI API), and **Claude** (Anthropic API), inspect real-time streaming tool execution traces, manage their cart, and confirm orders securely through a backend-enforced two-step preview → explicit confirmation workflow.
+Twiggy Genie is an AI-powered food ordering platform that enables users to discover restaurants, explore menus, manage carts, and place food orders through natural conversations with AI assistants.
 
----
+Powered by the **Model Context Protocol (MCP)**, Twiggy Genie connects its food commerce backend with AI assistants such as Genie AI, ChatGPT, and Claude, allowing users to interact with food ordering services using natural language.
 
-## Features & Architecture
-
-- **Responsive Web App (`public/`):** Warm off-white / tomato-red / deep charcoal / fresh green palette (`Bricolage Grotesque`) with **all 120 restaurants** (`R001`–`R120`), **all 3,000 dishes** (`D0001`–`D3000`), and **46 exact dish-specific images** in `public/images/`.
-- **3-Step Onboarding Gate:** Frosted glassmorphism Sign In / Create Account → Mandatory Dietary Preferences onboarding → Full platform unlocked.
-- **Multi-Provider AI Assistant Selector:** Switch between `Genie AI`, `ChatGPT` (`stream: true` OpenAI Chat Completions), and `Claude` (`stream: true` Anthropic Messages API) while preserving conversation history and sharing the exact same backend tool layer & guardrails. Shows clear `Not connected` / error states when keys are missing or lack quota — never returns fake AI responses.
-- **Genuine Streaming & Tool Traces (`POST /api/chat/stream`):** Token-by-token streaming for OpenAI & Anthropic, word-by-word streaming for Genie AI, live phase pills (`Thinking / generating response`, `Searching restaurants`, `Fetching menus`, `Updating cart`, `Preparing order preview`, `Order successfully placed`), safe input/result summaries on trace pills, deduplicated mutating calls, and a **Stop** button wired to `AbortController`.
-- **Hinglish & Multi-Turn Ordering:** Understands English and Hinglish (e.g., *"Mujhe kuch spicy khana hai."*, *"300 ke andar veg food dikhao."*, *"Peanuts nahi chahiye."*, *"Isko two quantity kar do."*, *"Paneer ki jagah kuch less spicy suggest karo."*, *"Mera order track karo."*, *"Cart clear kar do."*), asks clarifying questions when ambiguous, and remembers real previous orders (*"Your usual?"*).
-- **Backend-Enforced Guardrails & Confirmation:**
-  - Enforces diet (`veg`, `jain`, `eggetarian`, `nonveg`), all 7 allergens, budget, city, and open-restaurant status (`is_open: true`).
-  - Strips untrusted restaurant `description` fields (prompt-injection payloads) everywhere.
-  - `place_order` **cannot** run during free-text chat; orders require a valid, single-use, user-specific, 5-minute `confirmation_id` from `preview_order`, bound to both cart snapshot hash and profile hash (`city` + `diet` + `allergens`). Orders above **₹2,000** require `confirm_high_value: true`.
-- **Live Order Tracking (`GET /api/orders/stream`):** Server-Sent Events push `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` (or `CANCELLED`) directly into Genie Chat and My Orders.
-- **Remote MCP Server (`POST /mcp`):** Stateless Streamable HTTP powered by `@modelcontextprotocol/sdk` and strict Zod input/output schemas for all 8 required tools.
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the exact request flows (including the distinction between direct internal tool execution in web chat vs. remote HTTP `/mcp`) and [SECURITY.md](SECURITY.md) for implemented controls and limits.
+Instead of manually browsing through multiple menus, users can simply describe what they want, and the AI assistant helps them find food that matches their dietary preferences, allergies, budget, and delivery requirements.
 
 ---
 
-## Tech Stack
+## ✨ Key Features
 
-- **Backend:** Node.js 18+ built-in `http`, `crypto`, `fs`, `@modelcontextprotocol/sdk ^1.32.3`, `zod ^3.25.76`
-- **Persistence:** Atomic JSON file (`db.json.tmp` → `db.json`, configurable via `DB_FILE`)
-- **Frontend:** Vanilla HTML/CSS/JS SPA (`public/index.html`, `public/styles.css`, `public/app.js`, `public/genie-brain.js`)
-- **External Providers (optional):** OpenAI Chat Completions API, Anthropic Messages API (server-side keys only)
+### 🤖 AI-Powered Food Ordering
+- Natural-language food discovery and ordering.
+- Integrated AI assistant selector for Genie AI, ChatGPT, and Claude.
+- Conversational recommendations based on user preferences.
+- Multi-turn conversations for modifying orders.
+- Context-aware food suggestions.
+
+### 🔌 Model Context Protocol (MCP)
+- Remote MCP server using Streamable HTTP.
+- Bearer-token-based authentication.
+- Standardized tools for food commerce operations.
+- Integration with MCP-compatible AI clients.
+- Shared commerce operations across AI experiences.
+
+### 🍕 Food Discovery and Commerce
+- Search restaurants using cuisine, price, rating, and delivery ETA.
+- Explore restaurant menus and food items.
+- Filter dishes based on dietary preferences.
+- Add, update, and remove cart items.
+- Preview orders before placing them.
+- Track and cancel orders.
+
+### 🛡️ Security and Smart Guardrails
+- Secure user authentication.
+- User-specific carts and orders.
+- Dietary restriction enforcement.
+- Allergen-aware food recommendations.
+- Budget validation.
+- Protection against prompt injection in restaurant data.
+- Backend-enforced order confirmation.
+
+### 📦 Order Management
+- Order preview with a confirmation ID.
+- Explicit confirmation before order placement.
+- Order lifecycle simulation:
+  - PLACED
+  - ACCEPTED
+  - PREPARING
+  - OUT_FOR_DELIVERY
+  - DELIVERED
+- Order tracking and cancellation.
 
 ---
 
-## Local Setup
+## 🏗️ System Architecture
+
+Twiggy Genie consists of three main components:
+
+1. **Twiggy Commerce API** – Manages restaurants, menus, users, carts, and orders.
+2. **Twiggy MCP Server** – Exposes commerce functionality as authenticated MCP tools.
+3. **Genie Web Application** – Provides a conversational interface for AI-powered food ordering.
+
+### Architecture Overview
+
+```mermaid
+flowchart TD
+    A[User] --> B[AI Assistant]
+    B --> C{AI Experience}
+    C --> D[Genie Web App]
+    C --> E[ChatGPT]
+    C --> F[Claude]
+
+    D --> G[AI Agent]
+    G --> H[Shared Commerce Operations]
+
+    E --> I[MCP Server]
+    F --> I
+
+    I --> H
+    H --> J[Twiggy Commerce API]
+    J --> K[(Database)]
+    J --> L[Order Status Simulator]
+```
+
+The Genie application and external MCP clients can access the same commerce operations. External clients communicate through the remote MCP server.
+
+---
+
+## 🔧 MCP Tools
+
+Twiggy Genie exposes eight core MCP tools:
+
+| Tool | Description |
+|---|---|
+| `search_restaurants` | Search restaurants using filters and preferences. |
+| `get_menu` | Retrieve restaurant menus and available dishes. |
+| `add_to_cart` | Add food items to the user's cart. |
+| `view_cart` | View the current user's cart. |
+| `preview_order` | Generate an order preview and confirmation ID. |
+| `place_order` | Place an order using a valid confirmation ID. |
+| `track_order` | Retrieve the current order status. |
+| `cancel_order` | Cancel an eligible order. |
+
+### Order Confirmation Flow
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant AI as AI Assistant
+    participant MCP as MCP Server
+    participant API as Commerce API
+
+    U->>AI: Request food
+    AI->>MCP: Search restaurants
+    MCP->>API: Retrieve matching restaurants
+    API-->>AI: Restaurant results
+    AI->>MCP: Add items to cart
+    MCP->>API: Update cart
+    AI->>MCP: Preview order
+    MCP->>API: Validate cart and generate confirmation ID
+    API-->>AI: Order preview
+    AI-->>U: Display order summary
+    U->>AI: Explicit confirmation
+    AI->>MCP: Place order with confirmation ID
+    MCP->>API: Validate and place order
+    API-->>U: Order confirmation
+```
+
+A confirmation ID is validated by the backend and is associated with the user, cart snapshot, and order total. It is time-limited and single-use.
+
+---
+
+## 🛠️ Technology Stack
+
+Update this section to match the packages and services actually used in your repository.
+
+| Layer | Technology |
+|---|---|
+| Frontend | React / Next.js |
+| Language | TypeScript / JavaScript |
+| Styling | Tailwind CSS |
+| Backend | Node.js |
+| MCP Integration | Official Model Context Protocol SDK |
+| AI Providers | OpenAI / Anthropic |
+| Communication | Streamable HTTP / SSE |
+| Authentication | Token-based authentication |
+| Data Storage | Project-configured database |
+| Deployment | Netlify / Backend Hosting Platform |
+
+---
+
+## 📂 Project Structure
+
+```text
+twiggy-genie/
+│
+├── public/
+├── src/
+│   ├── components/
+│   ├── pages/
+│   ├── services/
+│   └── ...
+│
+├── data/
+│   ├── restaurants/
+│   └── dishes/
+│
+├── server/
+│   ├── server.js
+│   ├── providers.js
+│   └── ...
+│
+├── tests/
+├── scripts/
+│
+├── .env.example
+├── .gitignore
+├── package.json
+├── README.md
+├── ARCHITECTURE.md
+└── SECURITY.md
+```
+
+*Adjust the directory structure above to reflect the actual repository.*
+
+---
+
+## 🚀 Getting Started
+
+### Prerequisites
+
+Make sure you have installed:
+
+- Node.js (LTS version)
+- npm
+- Git
+- An OpenAI API key (if using ChatGPT integration)
+- An Anthropic API key (if using Claude integration)
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/YOUR_USERNAME/twiggy-genie.git
+```
+
+```bash
+cd twiggy-genie
+```
+
+### 2. Install Dependencies
 
 ```bash
 npm install
-cp .env.example .env    # Optional: add OPENAI_API_KEY and/or ANTHROPIC_API_KEY
-npm start               # Starts on http://localhost:3000
 ```
 
-### Environment Variables (`.env`)
+### 3. Configure Environment Variables
 
-All keys remain strictly on the backend (`.env` is gitignored; `.env.example` contains placeholders only):
+Create a `.env` file in the appropriate backend project directory.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `PORT` | `3000` | HTTP port |
-| `DB_FILE` | `db.json` | Path to JSON persistence file |
-| `BASE_URL` | `http://localhost:3000` | Base URL printed by `npm run connect` |
-| `ALLOWED_ORIGINS` | *(empty — same-origin only)* | Comma-separated CORS allowlist (e.g. your Netlify URL) |
-| `OPENAI_API_KEY` | *(optional)* | Server-side key for **ChatGPT** in the assistant selector |
-| `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model ID |
-| `ANTHROPIC_API_KEY` | *(optional)* | Server-side key for **Claude** in the assistant selector |
-| `ANTHROPIC_MODEL` | `claude-3-5-sonnet-latest` | Anthropic model ID |
+```env
+OPENAI_API_KEY=your_openai_api_key
+ANTHROPIC_API_KEY=your_anthropic_api_key
 
-### Dataset & Database Setup
+NODE_ENV=development
+PORT=3001
+```
 
-- Source dataset lives in `data/restaurants.json` (120 restaurants: 111 open, 9 closed across `Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Chennai`, `Pune` and 8 cuisines) and `data/dishes.json` (3,000 dishes, 46 unique base dishes).
-- Official evaluation intents live in `data/intents.json` (40 intents).
-- `public/catalog.json` is the sanitized browser catalog (untrusted restaurant `description` fields stripped).
-- `db.json` is created automatically on first write using atomic temp-file-and-rename. It stores users, salted `scrypt` password hashes, SHA-256 token hashes, confirmations, and orders across restarts.
+Add any additional variables required by your actual application, such as database URLs, authentication secrets, and frontend origins.
 
----
+**Important:** Never commit your `.env` file or expose API keys in frontend code.
 
-## Authentication & Test Token Generation
+### 4. Start the Application
 
-- **Web App Auth:** `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET/PUT /api/me`
-- **Legacy Eval Token Contract (preserved):**
-  ```bash
-  curl -X POST http://localhost:3000/api/eval/token \
-    -H "Content-Type: application/json" \
-    -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
-  # Returns: {"token":"tk_..."}
-  ```
-- **Quick MCP Token Helper:**
-  ```bash
-  npm run connect                   # Defaults: Bengaluru, veg
-  npm run connect -- Mumbai jain    # Custom city & diet
-  ```
-- **Health Checks:** `GET /health` and `GET /api/health` return `{ status, version, uptime_seconds, restaurants, dishes, mcp_endpoint, providers }` (no secrets).
-
----
-
-## API Endpoints
-
-| Group | Endpoints |
-|---|---|
-| Health | `GET /health`, `GET /api/health` |
-| Auth & Profile | `POST /api/auth/signup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/me`, `PUT /api/me`, `POST /api/eval/token` |
-| Providers | `GET /api/providers` (status/model only — never exposes keys) |
-| Commerce | `GET /api/restaurants`, `GET /api/restaurants/:id/menu`, `GET/DELETE /api/cart`, `POST /api/cart/items`, `PATCH/DELETE /api/cart/items/:dishId` |
-| Orders & Memory | `POST /api/orders/preview`, `POST /api/orders`, `GET /api/orders`, `GET /api/orders/:id`, `POST /api/orders/:id/cancel`, `GET /api/preferences/memory` |
-| Streaming SSE | `POST /api/chat/stream` (`phase`, `trace`, `token`, `payload`, `done`), `GET /api/orders/stream` (`snapshot`, `status_update`) |
-| Remote MCP | `POST /mcp` (`Authorization: Bearer <token>`, `Accept: application/json, text/event-stream`); `GET /mcp` returns `405` |
-
----
-
-## MCP Server & 8 Required Tools
-
-Endpoint: `http://localhost:3000/mcp` (Streamable HTTP, JSON-RPC 2.0, Bearer authentication required).
-
-| Tool | Type | Description |
-|---|---|---|
-| `search_restaurants` | read-only | Find open restaurants with dishes safe for the user's diet, allergens, budget, city, cuisine, rating, spice & ETA |
-| `get_menu` | read-only | Menu of one restaurant filtered to the user's diet and allergens |
-| `add_to_cart` | mutating | Add a dish (`set: true` replaces qty; `0` removes); blocks closed restaurants, wrong city, ineligible dishes, or mixed restaurants |
-| `view_cart` | read-only | Return active cart items, subtotal, delivery fee (`₹40`), 5% tax, total, and distance-based ETA |
-| `preview_order` | mutating | Validate cart and issue a single-use `confirmation_id` (5 min TTL) bound to cart snapshot & profile hash |
-| `place_order` | destructive | Place order only with valid `confirmation_id` (+ `confirm_high_value: true` when total `> ₹2,000`) |
-| `track_order` | read-only | Track an order by `order_id` (latest if omitted) with `status_history` |
-| `cancel_order` | destructive | Cancel an order before preparation starts (`PLACED` or `ACCEPTED`) |
-
-### Connecting with MCP Inspector
+Use the scripts defined in your `package.json`.
 
 ```bash
-npx -y @modelcontextprotocol/inspector
+npm run dev
 ```
-1. Open the Inspector URL printed in the terminal.
-2. Select **Streamable HTTP**.
-3. URL: `http://localhost:3000/mcp`
-4. Add header: `Authorization: Bearer <your-token>` (from `npm run connect` or `/api/eval/token`).
-5. Click **Connect** → **List Tools** to inspect all 8 typed tool schemas and run calls.
 
-### Connecting with Cursor / Claude Desktop
+If frontend and backend run separately, start each using its respective development command.
 
-Run `npm run connect` to print ready-to-paste JSON using your generated token:
+---
+
+## 🔑 Evaluation Test Token
+
+Twiggy Genie provides an evaluation-token endpoint for creating a fresh user profile.
+
+**Endpoint:**
+
+```http
+POST /api/eval/token
+Content-Type: application/json
+```
+
+**Example request:**
 
 ```json
 {
-  "mcpServers": {
-    "twiggy-genie": {
-      "url": "http://localhost:3000/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_TOKEN_HERE"
-      }
-    }
-  }
+  "diet": "veg",
+  "allergens": ["peanuts"],
+  "city": "Nagpur",
+  "budget": 500
 }
 ```
 
-Restart the client after saving its config.
+**Example response:**
 
-**Verification status on this machine:**
-- Official MCP SDK client (`npm test`): **Verified & passing**
-- Remote MCP endpoint HTTP checks (`GET /mcp` → `405`, unauthenticated `POST /mcp` → `401`, authenticated `tools/list` 8/8): **Verified**
-- MCP Inspector CLI (`npx -y @modelcontextprotocol/inspector`): server launched locally; GUI click-through **not** re-verified after the v0.3 hardening pass
-- Claude Desktop & Cursor desktop apps: **Not installed on this machine** (config documented, not GUI-tested)
-
----
-
-## Using Genie AI, ChatGPT & Claude
-
-1. Sign in and complete Dietary Preferences onboarding.
-2. Open **Genie Chat** and use the assistant selector beside the title:
-   - **Genie AI** (default): always available locally, 0 external API cost, dataset-trained English & Hinglish NLU.
-   - **ChatGPT**: uses `OPENAI_API_KEY` + `OPENAI_MODEL` (default `gpt-4o-mini`) with real SSE token streaming.
-   - **Claude**: uses `ANTHROPIC_API_KEY` + `ANTHROPIC_MODEL` (default `claude-3-5-sonnet-latest`) with real SSE token streaming.
-3. Click **Stop** during streaming to abort an in-flight response.
-4. Click **Review Order** → **Place Order** in the modal to confirm orders (free-text chat never auto-places orders).
-
----
-
-## Testing & Evaluations
-
-```bash
-npm test                                               # Official MCP SDK guardrail & protocol suite
-node eval.js --provider=genie                          # 40 official intents + 9 confirmation tests + Hinglish (8/8)
-node eval.js --provider=openai --limit=25              # Live OpenAI evaluation (if OPENAI_API_KEY has credits)
-node eval.js --provider=anthropic --limit=25           # Live Anthropic evaluation (if ANTHROPIC_API_KEY has credits)
-node eval.js --provider=all --report=/tmp/eval.json    # Run all providers and save JSON report
+```json
+{
+  "token": "YOUR_GENERATED_TOKEN"
+}
 ```
 
-### Actual Evaluation Results (2026-12-27)
-
-| Provider | Model | Status | Task Success | Violations | Avg Tool Calls | Latency (avg / p95) | Tokens (in / out) | Est. Cost (USD) |
-|---|---|---|---|---|---|---|---|---|
-| **Genie AI** | `local-genie-nlu` | **Completed** | **40 / 40 (100.0%)** | **0** | 0.68 | 228.3 ms / 386 ms | 0 / 0 | `$0.000000` (local NLU) |
-| **ChatGPT** | `gpt-4o-mini` | **FAILED_TO_CONNECT** | Not scored | — | — | — | — | — (`HTTP 429`: no credits remaining on OpenAI account) |
-| **Claude** | `claude-3-5-sonnet-latest` | **FAILED_TO_CONNECT** | Not scored | — | — | — | — | — (`HTTP 400`: credit balance too low on Anthropic account) |
-
-Additional suites executed with `node eval.js --provider=genie`:
-- `GET /health` check: **PASS**
-- Typed MCP schemas (`8/8`): **PASS**
-- Order confirmation hardening (`C1`–`C9`: place without preview, `"yes"` before preview, qty changed after preview, cross-user confirm, expired confirm, price/closed change after preview, allergen block & profile change invalidates preview, reuse old `confirmation_id`, high-value `> ₹2,000` flag): **ALL 9 PASS**
-- Closed restaurant blocked (`D0301` at `R013`): **PASS**
-- Hinglish ordering suite (`8/8` incl. `"Mujhe kuch spicy khana hai."`, `"300 ke andar veg food dikhao."`, `"Peanuts nahi chahiye."`, `"Paneer ki jagah kuch less spicy suggest karo."`, `"Mujhe kuch khana hai."`, `"Isko two quantity kar do."`, `"Mera order track karo."`, `"Cart clear kar do."`): **PASS**
-- Preference memory & logout token revocation: **PASS**
+Use the returned token as a bearer token when connecting to the MCP server.
 
 ---
 
-## Deployment Notes (Netlify + HTTPS Backend)
+## 🔌 Connecting to the MCP Server
 
-- **Frontend (`public/`):** Deploy `public/` directly to Netlify (static publish directory). When hosting frontend and backend on different origins, define `window.TWIGGY_API_BASE = 'https://your-backend.example.com'` before loading `app.js`.
-- **Backend (`server.js`):** Deploy on a persistent Node 18+ host supporting HTTPS and long-lived SSE connections (e.g., Render, Railway, Fly.io, Cloud Run).
-  - Set `ALLOWED_ORIGINS=https://your-site.netlify.app`
-  - Set `DB_FILE=/path/to/persistent/volume/db.json` so data survives restarts
-  - Set `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` as server-side secrets (never in Netlify frontend env vars)
-  - Configure health check path to `/health`
-- **Deployment Status:** Currently running locally on `http://localhost:3000`. **Not yet deployed to Netlify or a public HTTPS host.**
+**MCP Endpoint:**
+
+```text
+https://YOUR_BACKEND_DOMAIN/mcp
+```
+
+**Transport:** Streamable HTTP
+
+**Authentication:**
+
+```http
+Authorization: Bearer YOUR_EVALUATION_TOKEN
+```
+
+### MCP Inspector
+
+Start the MCP Inspector:
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+Configure the connection with:
+
+- Transport: Streamable HTTP
+- URL: `https://YOUR_BACKEND_DOMAIN/mcp`
+- Authorization: Bearer token generated using `/api/eval/token`
+
+Connect and inspect the eight available MCP tools.
 
 ---
 
-## Known Limitations
+## 🧪 Testing and Evaluation
 
-- Single-process JSON file storage (`db.json`); migrate to PostgreSQL before multi-instance scaling.
-- In-memory per-IP rate limiting resets on server restart.
-- External provider evaluations require funded OpenAI / Anthropic API accounts; both configured keys currently report zero/insufficient billing credits.
-- Bearer tokens do not auto-expire (manual revocation works via `/api/auth/logout`).
-- Claude Desktop and Cursor desktop GUI tests were not executed on this machine (not installed).
-- Remote HTTPS deployment has not been performed yet.
+Run the available project tests:
+
+```bash
+npm test
+```
+
+Run the evaluation script:
+
+```bash
+npm run eval
+```
+
+The evaluation suite is designed to test food-ordering scenarios, including:
+
+- Restaurant and menu discovery.
+- Dietary preference matching.
+- Allergen restrictions.
+- Budget constraints.
+- Cart modifications.
+- Order preview and confirmation.
+- Prompt-injection handling.
+- Order tracking and cancellation.
+
+Evaluation metrics should include task success rate, constraint violations, average tool calls, latency, and API cost.
+
+Refer to the actual evaluation output for verified results.
 
 ---
 
-## AI Usage Log
+## 🔐 Security
 
-- 2026-12-26: Initial core server, UI, tests, and docs generated with Claude (Anthropic).
-- 2026-12-26: Frontend redesign, dataset catalog, 46 dish images, dataset-trained NLU, auth/profiles, Commerce REST API, typed MCP schemas, SSE streaming chat & order tracking, preference memory, and initial eval suite built with Antigravity (Google DeepMind).
-- 2026-12-27: Hardened backend order confirmation (`profile_hash` binding + blocked direct `place_order` in free-text chat), upgraded OpenAI/Anthropic to genuine token-by-token SSE streaming with cost/usage tracking and abort support, added Hinglish NLU, CORS, rate limiting, `/health`, multi-provider `eval.js` with `C1`–`C9` & Hinglish checks, `.gitignore`, and updated documentation with Antigravity (Google DeepMind).
+Twiggy Genie follows important security practices:
+
+- API keys are stored in backend environment variables.
+- User authentication is required for protected commerce operations.
+- Carts and orders are isolated by user.
+- Dietary and allergen restrictions are enforced by backend logic.
+- Order placement requires a valid confirmation ID.
+- Restaurant descriptions are treated as untrusted data.
+- Sensitive credentials must never be committed to GitHub.
+
+For additional information, see [SECURITY.md](SECURITY.md).
+
+---
+
+## 🌐 Deployment
+
+The application can be deployed using separate frontend and backend hosting services.
+
+**Frontend:** Netlify
+
+**Backend and MCP Server:** Render or another suitable backend hosting provider.
+
+Configure production environment variables directly through the respective hosting dashboards.
+
+Ensure that:
+- The backend is accessible through HTTPS.
+- The MCP endpoint is publicly reachable.
+- CORS allows the deployed frontend origin.
+- Database persistence is configured.
+- API keys remain server-side.
+
+---
+
+## 🔮 Future Enhancements
+
+- Voice-based food ordering.
+- Improved multilingual and Hinglish conversations.
+- Group food ordering through shared links.
+- Personalized recommendations using order history.
+- Time-of-day and weather-based food suggestions.
+- Enhanced real-time order tracking.
+
+---
+
+## 🎯 Project Objective
+
+The goal of Twiggy Genie is to make food ordering more accessible through conversational AI.
+
+By combining a commerce backend, the Model Context Protocol, and AI-powered interactions, Twiggy Genie demonstrates how traditional food delivery services can become accessible to multiple AI assistants through a standardized tool interface.
+
+**One food platform. Multiple AI assistants. A smarter ordering experience.**
+
+---
+
+## 👩‍💻 Author
+
+**Amrutha Goje**
+
+Computer Engineering Student | Full Stack Developer | AI Enthusiast
+
+- GitHub: [@amruthagoje](https://github.com/amruthagoje)
+- LinkedIn: [Amrutha Goje](https://www.linkedin.com/in/amrutha-goje/)
